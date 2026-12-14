@@ -41,7 +41,7 @@ Between the implementation commit and the push, `/task-ship` pauses for a "log f
 
 ### `/request-codex-review`
 
-Optional separate command. If installed, it can review either a GitHub PR or local-only changes. Run it directly when you want another review pass; `/task-ship` does not dispatch Codex review as part of its merge flow.
+Optional separate command. If installed, it can review either a GitHub PR or local-only changes. Run it directly or choose **Request Codex review** when `/task-ship` prompts you after CI passes. After review, rerun `/task-ship` to return to the merge prompt.
 
 ## Three-ring enforcement
 
@@ -51,14 +51,14 @@ The board system enforces task completion through three independent mechanisms:
 
 Defined in `.claude/settings.json`. These fire before Claude executes certain shell commands:
 
-- **Pre-commit gate**: runs your gate command (lint + typecheck + test) before `git commit`.
+- **Pre-commit gate**: runs your gate command (lint + typecheck + test) before `git commit`, skipping commits limited to `docs/board/` and `docs/superpowers/`.
 - **Pre-merge/push/PR gate**: calls `board.py check-merge` before `git merge`, `git push`, or `gh pr create`. Blocks if the branch has an active (unfinished) plan.
 
 ### Ring 2: Git pre-commit hook
 
 A shell script at `scripts/githooks/pre-commit` that runs on every `git commit`:
 
-- Regenerates `INDEX.md`, catching drift.
+- Regenerates `INDEX.md` when changes under `docs/superpowers/` are staged, catching drift.
 - Lints backlog for duplicate titles.
 - Lints YAML frontmatter on staged doc files.
 
@@ -75,6 +75,8 @@ A shell script at `scripts/githooks/pre-commit` that runs on every `git commit`:
 ```
 scripts/
   board.py           Board lifecycle automation (start, finish, check-merge, etc.)
+  ship_ci.py         CI watcher state and retry decisions
+  codex_review.py    Optional PR and local review helper
   docs_index.py      Frontmatter indexer (regenerate INDEX.md, lint)
   frontmatter.py     Zero-dep YAML frontmatter parser
   githooks/

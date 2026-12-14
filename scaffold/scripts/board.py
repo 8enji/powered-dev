@@ -95,7 +95,7 @@ def _today() -> str:
 def _current_branch() -> str:
     """Return the current git branch name."""
     result = subprocess.run(
-        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        ["git", "symbolic-ref", "--short", "HEAD"],
         capture_output=True,
         text=True,
         check=True,

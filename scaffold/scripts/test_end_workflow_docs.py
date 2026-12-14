@@ -121,7 +121,9 @@ def test_codex_review_keeps_background_codex_dispatch_in_slash_command():
     Bash tool call from the assistant turn so the harness wakes on completion)."""
     review = _read(".claude/commands/request-codex-review.md")
 
-    assert "/Applications/Codex.app/Contents/Resources/codex exec" in review
+    assert "command -v codex" in review
+    assert "codex exec" in review
+    assert "/Applications/" not in review
     assert "--output-schema" in review
     assert "--output-last-message" in review
     assert "--sandbox read-only" in review
@@ -196,12 +198,13 @@ def test_installer_does_not_copy_removed_command_or_in_flight_artifact():
     assert "{backlog,in-flight}" not in init
 
 
-def test_codex_review_jq_requirement_is_documented():
+def test_hooks_do_not_require_jq():
     readme = _read("../README.md")
     customization = _read("../docs/customization.md")
 
-    assert "`jq`" in readme
-    assert "`jq`" in customization
+    assert "`jq`" not in readme + customization
+    assert "jq " not in _read(".claude/settings.json")
+    assert "jq " not in _read("scripts/claude_hooks/pre_merge_gate.sh")
 
 
 def test_readme_documents_core_commands():

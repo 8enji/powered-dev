@@ -8,25 +8,19 @@ Arguments (may be empty): `$ARGUMENTS`
 
 ## Pre-flight
 
-1. Verify `codex` is installed: `/Applications/Codex.app/Contents/Resources/codex --version` must exit 0. If not, stop with: "Codex CLI not found at expected path. Install/launch Codex.app from https://codex.openai.com/."
+1. Run `command -v codex && codex --version`. If this fails, stop and ask the user to install the Codex CLI and make it available on PATH.
 2. If `$ARGUMENTS` resolves to PR mode (numeric, `owner/repo#N`, GitHub URL, or empty on a non-main branch), verify `gh auth status` exits 0. If not, stop with: "Run `gh auth login` first." Local-change mode does not require GitHub auth.
 
-## Stage 1 — Prepare
+## Stage 1 — Prepare and dispatch in one background call
 
-Run the helper. Pass `$PPID` as the session id so concurrent Claude sessions never clobber each other's latest-pointer file. On success it prints the per-review directory; on no-changes/no-PR it exits non-zero with a message:
+Use one `Bash` call with `run_in_background: true`. Set `review_args` to the exact invocation text as a safely quoted literal in that call (empty if omitted). Keep preparation, sourcing and execution together because shell variables do not persist across calls. Record the printed session number for the wake handler.
 
 ```bash
-REVIEW_DIR=$(python3 scripts/codex_review.py prepare --session "$PPID" "$ARGUMENTS")
+REVIEW_DIR=$(python3 scripts/codex_review.py prepare --session "$PPID" -- "$review_args") || exit 1
 test -n "$REVIEW_DIR" || exit 1
-. "$REVIEW_DIR/dispatch.env"   # exports CODEX_REVIEW_DIR, CODEX_REVIEW_SCHEMA, CODEX_REVIEW_ROOT
-```
-
-## Stage 2 — Dispatch codex in background
-
-Use the `Bash` tool with `run_in_background: true`:
-
-```bash
-( /Applications/Codex.app/Contents/Resources/codex exec \
+. "$REVIEW_DIR/dispatch.env" || exit 1
+echo "Review session $PPID"
+( codex exec \
     --json \
     --output-schema "$CODEX_REVIEW_SCHEMA" \
     --output-last-message "$CODEX_REVIEW_DIR/last-message.json" \
@@ -40,7 +34,9 @@ Use the `Bash` tool with `run_in_background: true`:
 
 After dispatching, end the assistant turn. The harness notifies when the background process exits.
 
-## Stage 3 — On wake: finalize
+## Stage 2 — On wake, finalize
+
+If preparation failed, report the error and stop. Use the printed session number from stage 1 in place of `"$PPID"` if the parent process changed.
 
 ```bash
 python3 scripts/codex_review.py finish --session "$PPID"
@@ -56,7 +52,7 @@ The helper:
 - Cleans up the PR worktree (if any).
 - Ends with a single summary line: `No findings.`, `Findings: <histogram>`, or `Findings: unparseable ...`.
 
-## Stage 4 — Offer follow-up debugging
+## Stage 3 — Offer follow-up debugging
 
 Inspect the helper's final stdout line:
 
@@ -70,5 +66,5 @@ Inspect the helper's final stdout line:
 - **Branch protection prevents `REQUEST_CHANGES` from author**: caught by the 422 fallback (retry as `COMMENT` body-only).
 - **PR force-pushed mid-review**: `commit_id` pins inline anchors; stale anchors fail validation → degraded body-only path catches it.
 - **More findings than GitHub's per-review cap (~250)**: GitHub returns 422; body-only fallback catches it.
-- **`$FOCUS` contains shell metacharacters**: passed via heredoc into the prompt file, not into a shell command. No injection risk.
+- **`$FOCUS` contains shell metacharacters**: the helper writes the focus to the prompt file as text. Never evaluate it as shell code.
 - **Forensic files**: `/tmp/codex-review-<key>/` is left in place until the next invocation for the same key overwrites it.

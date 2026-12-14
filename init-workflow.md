@@ -2,15 +2,15 @@
 description: "One-time bootstrap — install the powered-dev workflow into this project. Removes itself when done."
 ---
 
-Bootstrap the powered-dev workflow into this project.
+Bootstrap the powered-dev workflow into this project. Each Bash call starts a fresh shell. Reuse the actual paths and configuration values across steps by assigning them again in each call that needs them.
 
 **This is a one-time setup command.** It fetches scaffold files from the powered-dev repo, configures them for this project, and removes itself when done.
 
 ## Pre-flight
 
 1. Confirm this is a git repo: `git rev-parse --is-inside-work-tree`. If not, stop with: "This must be a git repository. Run `git init` first."
-2. Capture `REPO_ROOT=$(git rev-parse --show-toplevel)`.
-3. Check branch: `BRANCH=$(git rev-parse --abbrev-ref HEAD)`. If `main` or `master`, warn the user: "You're on $BRANCH. Consider creating a feature branch first (e.g., `git checkout -b setup-powered-dev`). Continue anyway?" Options: **Continue on $BRANCH** / **Stop (I'll create a branch)**. On Stop, exit.
+2. Capture `REPO_ROOT=$(git rev-parse --show-toplevel)`. Check `python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'`. If it fails, stop and ask the user to put Python 3.11+ on PATH as `python3`.
+3. Check branch: `BRANCH=$(git symbolic-ref --short HEAD)`. If `main` or `master`, warn the user: "You're on $BRANCH. Consider creating a feature branch first (e.g., `git checkout -b setup-powered-dev`). Continue anyway?" Options: **Continue on $BRANCH** / **Stop (I'll create a branch)**. On Stop, exit.
 4. Check for superpowers plugin. Run:
    ```bash
    PLUGIN_DIRS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
@@ -42,7 +42,7 @@ Make a **single** `AskUserQuestion` call with all three questions below — the 
 
 3. **Codex review** — whether to install the `/request-codex-review` slash command.
    - Header: "Codex review"
-   - Question: "Install Codex automated review (`/request-codex-review`)? Supports PR and local-change reviews. Requires Codex.app."
+   - Question: "Install Codex automated review (`/request-codex-review`)? Supports PR and local-change reviews. Requires an authenticated Codex CLI on PATH."
    - Options: **Yes** / **No** (default No).
 
 Derive shell variables from the response:
@@ -58,6 +58,8 @@ Derive shell variables from the response:
 
 If Q1's follow-up is needed *and* Q2's Other text wasn't supplied, bundle into a single follow-up prompt to keep the worst case at 2 round-trips.
 
+If `$INSTALL_CODEX` is `Yes`, verify `command -v codex && codex --version`. If unavailable, ask the user to install the CLI or skip review support.
+
 ## Step 2 — Fetch scaffold
 
 Fetch the scaffold tarball from the powered-dev repo. Use a temp directory to stage files before copying.
@@ -65,14 +67,16 @@ Fetch the scaffold tarball from the powered-dev repo. Use a temp directory to st
 ```bash
 STAGING=$(mktemp -d)
 REPO_URL="https://github.com/8enji/powered-dev"
-BRANCH_REF="main"
+VERSION="v0.1.0"
 
-# Download the scaffold directory via GitHub's tarball API
-curl -sL "$REPO_URL/archive/refs/heads/$BRANCH_REF.tar.gz" \
-  | tar -xz -C "$STAGING" --strip-components=2 "powered-dev-$BRANCH_REF/scaffold"
+# GitHub strips the leading v from the archive directory name.
+curl -fsSL "$REPO_URL/archive/refs/tags/$VERSION.tar.gz" -o "$STAGING/release.tar.gz" || exit 1
+tar -xzf "$STAGING/release.tar.gz" -C "$STAGING" --strip-components=2 \
+  "powered-dev-${VERSION#v}/scaffold" || exit 1
 
-# Verify key files exist
-test -f "$STAGING/scripts/board.py" || { echo "error: scaffold fetch failed — board.py not found"; exit 1; }
+for helper in board ship_ci codex_review docs_index frontmatter; do
+    test -f "$STAGING/scripts/$helper.py" || { echo "Missing scaffold helper: $helper.py"; exit 1; }
+done
 ```
 
 ## Step 3 — Copy files into the project
@@ -84,6 +88,7 @@ For each file below, check if it already exists in the target project. If it doe
 | Source (in staging) | Destination (in repo) |
 |---|---|
 | `scripts/board.py` | `scripts/board.py` |
+| `scripts/ship_ci.py` | `scripts/ship_ci.py` |
 | `scripts/docs_index.py` | `scripts/docs_index.py` |
 | `scripts/frontmatter.py` | `scripts/frontmatter.py` |
 | `scripts/githooks/pre-commit` | `scripts/githooks/pre-commit` |
@@ -102,6 +107,7 @@ For each file below, check if it already exists in the target project. If it doe
 
 | Source (in staging) | Destination (in repo) |
 |---|---|
+| `scripts/codex_review.py` | `scripts/codex_review.py` |
 | `.claude/commands/request-codex-review.md` | `.claude/commands/request-codex-review.md` |
 | `.claude/codex/review-prompt.md` | `.claude/codex/review-prompt.md` |
 | `.claude/codex/review-findings.schema.json` | `.claude/codex/review-findings.schema.json` |
@@ -224,11 +230,11 @@ Print a summary of what was installed:
 powered-dev installed successfully!
 
 Installed:
-  scripts/board.py, docs_index.py, frontmatter.py
+  scripts/board.py, docs_index.py, frontmatter.py, ship_ci.py
   scripts/githooks/pre-commit
   scripts/claude_hooks/pre_merge_gate.sh
   .claude/commands/task-{start,ship}.md
-  [if codex] .claude/commands/request-codex-review.md + codex support files
+  [if codex] scripts/codex_review.py + .claude/commands/request-codex-review.md + codex support files
   .claude/settings.json (hooks merged)
   .github/workflows/board-gate.yml
   docs/board/backlog.md
@@ -253,4 +259,4 @@ Next steps:
 - **Existing CLAUDE.md**: append mode preserves user content.
 - **Existing git hooks**: append/replace/skip choice.
 - **`core.hooksPath` configured**: respected via `git config core.hooksPath`.
-- **No python3**: board.py will fail later; pre-flight could check but keeping it simple — Python 3 is ubiquitous.
+- **Missing or outdated Python**: pre-flight requires Python 3.11+ before copying files.

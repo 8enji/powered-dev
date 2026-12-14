@@ -2,11 +2,11 @@
 description: One-shot — commit, push, open PR, watch CI, then prompt to merge (green) or invoke /systematic-debugging with logs (red).
 ---
 
-Ship the current branch.
+Ship the current branch. Each Bash tool call starts a new shell. Carry the actual values of `BRANCH`, `PR`, `PR_URL` and `BASE` into subsequent calls explicitly, including background watches and retries. Recheck them on wake.
 
 ## Pre-flight
 
-1. Run `BRANCH=$(git rev-parse --abbrev-ref HEAD)`. If the result is `main` or `master`, stop and tell the user to create a branch first. If the result is the literal string `HEAD` (detached state — mid-rebase, checked out a commit directly, etc.), stop and tell the user to check out a feature branch first; do **not** attempt to push from detached HEAD.
+1. Run `BRANCH=$(git symbolic-ref --short HEAD)`. If the result is `main` or `master`, stop and tell the user to create a branch first. If the command fails (detached state — mid-rebase, checked out a commit directly, etc.), stop and tell the user to check out a feature branch first; do **not** attempt to push from detached HEAD.
 2. Run `python3 scripts/board.py check-merge "$BRANCH"` before committing or pushing.
    - If it passes, continue.
    - If it blocks because the branch still has an active plan, ask: "This branch still has an active plan. Finish it and continue shipping?" Options: **Finish and continue** / **Stop**.
@@ -47,14 +47,13 @@ Reflect on what just shipped. Surface followups so they aren't lost.
 **Defensive check.** Section 1's skip instruction sends the agent directly to section 3, bypassing this section entirely; this is the intended flow when there is nothing new to commit. If you somehow arrived here without a new commit on `HEAD`, stop and continue to section 3 — `HEAD~1..HEAD` would reference a previous run's commit and produce stale followups.
 
 1. Build a candidate list from two sources:
-   - **Reflection.** Review the diff just committed (`git show --stat HEAD` for the file list; `git diff HEAD~1..HEAD` for content) and propose items that were noticed but deferred: related bugs, refactor opportunities, tests you skipped, polish you punted on.
+   - **Reflection.** Review the diff just committed (`git show --stat HEAD` for the file list; `git show --format= --root HEAD` for content) and propose items that were noticed but deferred: related bugs, refactor opportunities, tests you skipped, polish you punted on.
    - **Diff scan for new TODO/FIXME.** Run:
      ```bash
-     if git rev-parse HEAD~1 >/dev/null 2>&1; then
-       git diff HEAD~1..HEAD --unified=0 | grep -nP '^\+(?!\+\+).*\b(TODO|FIXME)\b' || true
-     fi
+     git show --format= --root --no-color --unified=0 --output-indicator-new='>' HEAD |
+       python3 -c 'import re, sys; sys.stdout.writelines(line[1:] for line in sys.stdin if re.search(r"^>.*\b(TODO|FIXME)\b", line))'
      ```
-     This filters to lines *added* by the commit that contain `TODO` or `FIXME`. The `(?!\+\+)` negative lookahead excludes the `+++ b/file` diff header without consuming a character (avoiding the bug where a `+TODO:` at column 0 would have its `T` eaten by `[^+]`). The `HEAD~1` guard prevents a fatal error on the repository's very first commit. To recover `<file>:<line>` for each match, walk the diff alongside the matches or use `git grep -nE '\b(TODO|FIXME)\b'` on the working tree and intersect with the file list from `git show --name-only HEAD`.
+     This prints added lines with whole-word markers, including in the first commit. Use the file headers and hunk offsets in `git show --format= --root --unified=0 HEAD` to identify each match’s file and line.
    - Treat each TODO/FIXME match as a candidate item.
 2. If the candidate list is **empty**, print `No followups to log.` and continue to section 3 (push). Skip the rest of this section.
 3. Draft each candidate as `{title, notes, source}`:
@@ -65,12 +64,9 @@ Reflect on what just shipped. Surface followups so they aren't lost.
    - **Approve all** → continue to step 5.
    - **Edit list** → ask the user in a follow-up turn for the revised list (free-form text). Parse it back into `{title, notes, source}` tuples. Then continue to step 5.
    - **Skip** → print `Skipped logging followups.` and continue to section 3.
-5. For each item, build the command safely with `printf %q` so shell-meta characters in the values don't break the invocation:
+5. For each approved item, assign its exact title, notes and source to shell variables in the same Bash call. Pass the raw values as quoted arguments. Do not pre-escape them or use `eval`.
    ```bash
-   TITLE=$(printf '%q' "$title_val")
-   NOTES=$(printf '%q' "$notes_val")
-   SOURCE=$(printf '%q' "$source_val")
-   python3 scripts/board.py add "$TITLE" --notes "$NOTES" --source "$SOURCE"
+   python3 scripts/board.py add "$title_val" --notes "$notes_val" --source "$source_val"
    ```
    If `board.py` exits non-zero (duplicate title or other validation error), surface the message, skip that item, and continue with the rest.
 6. After all items are added, run `git status --porcelain`. If it shows staged changes (it should — `board.py add` stages `backlog.md`), commit. **Important:** when you actually execute the command, the closing `EOF` must be at column 0; the leading whitespace shown below is markdown list indentation only and is not part of the bash you run.
@@ -203,6 +199,6 @@ For `ask-non-required` follow-up:
 - PR already merged/closed — handled in section 4.
 - PR has merge conflicts (`mergeStateStatus=DIRTY`) — short-circuited in section 5 step 1 before the watcher starts.
 - Background watch never exits — re-run `gh pr checks` foreground on re-engage.
-- No required checks configured — section 5 step 3 disambiguates.
+- No required checks configured — section 5 handles this on wake.
 - Timing race (no checks yet) — retry with pre-sleep, max 5.
 - `gh` errors — bubble stderr, stop.

@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-CMD=$(jq -r '.tool_input.command // empty')
+CMD=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["tool_input"]["command"])') || exit 2
 FIRST_LINE=$(head -1 <<<"$CMD")
 
 git_merge='^git( +-[cC] +[^ ]+)* +merge( |$)'

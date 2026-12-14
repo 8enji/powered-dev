@@ -34,8 +34,7 @@ The tier affects the plan template (full plans have a `related.spec` field) and 
 
 `/request-codex-review` is optional — installed only if you opt in during `/init-workflow`. It can review either a GitHub PR or local-only changes that have not been opened as a PR yet. It requires:
 
-- [Codex.app](https://codex.openai.com/) installed locally.
-- `jq` available on PATH.
+- An authenticated Codex CLI on PATH (`codex --version`).
 - For PR reviews: `gh` CLI authenticated (`gh auth login`).
 
 For PR reviews, the command dispatches Codex in a read-only sandbox against the PR diff, parses structured findings, and posts them as inline GitHub PR review comments. Findings with `severity: critical` trigger `REQUEST_CHANGES`; everything else is `COMMENT`.
@@ -45,6 +44,7 @@ For local-change reviews, run `/request-codex-review local` or run `/request-cod
 To add it after initial setup, copy these files from the powered-dev scaffold:
 
 ```
+scripts/codex_review.py
 .claude/commands/request-codex-review.md
 .claude/codex/review-prompt.md
 .claude/codex/review-findings.schema.json
@@ -56,7 +56,7 @@ Documents in `docs/superpowers/` must have YAML frontmatter. Required fields:
 
 | Field | Values | Notes |
 |-------|--------|-------|
-| `status` | `active`, `done`, `abandoned` | Drives board state |
+| `status` | `draft`, `active`, `done`, `abandoned`, `superseded` | Drives board state |
 | `type` | `spec`, `plan`, `report`, `handoff` | Determines index grouping |
 | `date` | `YYYY-MM-DD` | Creation date |
 | `summary` | Free text | Short description |
@@ -122,7 +122,7 @@ The `.claude/settings.json` PreToolUse array is extensible. Each entry has:
 - `matcher` — tool name to intercept (e.g., `Bash`).
 - `hooks[].if` — glob pattern for the command (e.g., `Bash(git push*)`).
 - `hooks[].command` — shell command to run. Exit 0 to allow, exit 2 to block.
-- `hooks[].timeout` — milliseconds.
+- `hooks[].timeout` — seconds.
 - `hooks[].statusMessage` — shown in Claude Code UI while running.
 
 ## Backlog format
@@ -149,6 +149,6 @@ You can also append to the backlog manually without going through `/task-ship`:
 python3 scripts/board.py add "<title>" --notes "<body>" --source "<ref>"
 ```
 
-The subcommand rejects duplicate titles (same check the pre-commit hook runs) and stages `backlog.md` + `INDEX.md` for you. Useful when you want to capture an item from outside the normal task lifecycle.
+The subcommand rejects duplicate titles (same check the pre-commit hook runs) and stages only `backlog.md`. Backlog entries do not affect `INDEX.md`. Useful when you want to capture an item from outside the normal task lifecycle.
 
 You don't have to put every task in the backlog. Pass a title directly with `/task-start "Title"` and the command scaffolds the spec/plan stubs without requiring a backlog entry — useful for one-off fixes or projects that don't maintain a backlog.

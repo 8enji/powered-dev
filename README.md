@@ -2,7 +2,7 @@
 
 A repo-local workflow for Claude Code projects. Adds a task board, three rings of merge enforcement, and `/task-start` + `/task-ship` slash commands — so the agent can't accidentally ship half-finished work.
 
-Zero external dependencies. Language-agnostic. Pairs with the [superpowers](https://github.com/anthropics/claude-code-plugins) plugin.
+No third-party Python packages required. Language-agnostic. Pairs with the [superpowers](https://github.com/obra/superpowers) plugin.
 
 <!-- TODO: asciinema embed once recorded -->
 
@@ -20,7 +20,7 @@ Say your `docs/board/backlog.md` has one entry:
 
 3. **You implement.** Edit code, run tests. Nothing about powered-dev gets in your way during the work itself.
 
-4. **Claude Code goes to commit.** A PreToolUse hook fires your gate command (lint + typecheck + test) before `git commit` runs; if it fails, the commit doesn't happen and Claude sees the failure. Independently, the git pre-commit hook regenerates `INDEX.md` and lints the YAML frontmatter on every staged doc.
+4. **Claude Code goes to commit.** A PreToolUse hook runs your gate command before a code commit and blocks the commit on failure. It skips board-only changes. The Git pre-commit hook checks backlog titles and regenerates `INDEX.md` when Superpowers docs are staged.
 
 5. **`/task-ship`** is the end-of-task command. It marks the active plan `done`, drafts a commit message from the diff, commits, pushes, and opens (or reuses) a PR. It then watches CI in the background and prompts you to merge when green — or hands off to systematic debugging if red.
 
@@ -28,7 +28,7 @@ Say your `docs/board/backlog.md` has one entry:
 
 7. **The PR opens.** GitHub Actions runs `board.py check-pr`, which fails the required check if any plan on the PR's branch is still active. Branch protection turns that into a hard merge block.
 
-Three independent checks. The agent can bypass one in a moment of cleverness; it can't bypass all three.
+To enforce the board gate on GitHub, require the `verify-plan-status` check in your project’s branch protection settings.
 
 ## The three rings
 
@@ -40,10 +40,12 @@ Three independent checks. The agent can bypass one in a moment of cleverness; it
 
 ## Install
 
+These instructions pin the installer and scaffold to [v0.1.0](https://github.com/8enji/powered-dev/releases/tag/v0.1.0).
+
 In Claude Code, paste this into a git repo where you want the workflow installed:
 
 ```
-Set up the powered-dev workflow in this repo. The instructions are at https://raw.githubusercontent.com/8enji/powered-dev/main/init-workflow.md — fetch them and follow them through.
+Set up the powered-dev workflow in this repo. The instructions are at https://raw.githubusercontent.com/8enji/powered-dev/v0.1.0/init-workflow.md — fetch them and follow them through.
 ```
 
 Claude fetches the bootstrap file, asks for a project description and a gate command (e.g., `make all`, `npm run lint && npm test`, `ruff check . && pytest`), wires up the hooks, installs the scaffold, and cleans up after itself.
@@ -55,7 +57,7 @@ One-time, from any git repo:
 
 ```bash
 mkdir -p .claude/commands
-curl -sL https://raw.githubusercontent.com/8enji/powered-dev/main/init-workflow.md \
+curl -fsSL https://raw.githubusercontent.com/8enji/powered-dev/v0.1.0/init-workflow.md \
   -o .claude/commands/init-workflow.md
 ```
 
@@ -67,13 +69,23 @@ Then, in Claude Code:
 
 </details>
 
+## Updating an existing installation
+
+Compare your files with the [v0.1.0 scaffold](https://github.com/8enji/powered-dev/tree/v0.1.0/scaffold). Copy `scripts/ship_ci.py` and refresh `task-ship.md`. If you use Codex review, copy `scripts/codex_review.py` and refresh `request-codex-review.md` too. Update `scripts/board.py`, `scripts/claude_hooks/pre_merge_gate.sh` and the board workflow. Merge the new pre-commit command into `.claude/settings.json`, replacing `__GATE_CMD__` with your existing gate. Keep your board, plans, custom hooks and project instructions.
+
 ## Requirements
 
-`python3` (3.9+, no pip packages), `bash`, `git`, `gh` CLI for `/task-ship`, `jq` for the optional `/request-codex-review` command.
+- Python 3.11+ as `python3`, Bash and Git. Setup also uses `curl` and `tar`.
+- Authenticated GitHub CLI (`gh`) for `/task-ship` and PR reviews.
+- For optional `/request-codex-review`, install and sign in to the Codex CLI. Check that `codex --version` works in Claude Code.
+
+## Development
+
+With `pytest` installed in a development environment, run `python3 -m pytest -q` from the repo root. CI runs the tests, including clean installs with and without Codex, on pushes to `main` and pull requests.
 
 ## Pairs with superpowers
 
-Without [superpowers](https://github.com/anthropics/claude-code-plugins), powered-dev creates spec/plan stubs and you fill them. With it, `/task-start` chains into brainstorming → spec → plan → TDD → verify. The `/init-workflow` flow offers to install it for you.
+Without [superpowers](https://github.com/obra/superpowers), powered-dev creates spec/plan stubs and you fill them. With it, `/task-start` chains into brainstorming → spec → plan → TDD → verify. The `/init-workflow` flow offers to install it for you.
 
 ## More
 
