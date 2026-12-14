@@ -112,3 +112,16 @@ echo '{"summary":"Looks good","findings":[]}' > "$6"
         result = run("bash", "-c", snippet("request-codex-review", "codex_review.py finish"))
         assert "No findings." in result
         assert list(Path("docs/superpowers/reports").glob("codex-review-*.md"))
+
+
+def test_invalid_document_prevents_partial_board_updates(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    install(tmp_path, codex=False)
+    docs = Path("docs/superpowers")
+    index = (docs / "INDEX.md").read_bytes()
+    (docs / "reports/broken.md").write_text("# Missing frontmatter\n")
+    run("python3", "scripts/docs_index.py", "regenerate", expected=1)
+    run("python3", "scripts/board.py", "start", "Example", "--tier", "full", expected=1)
+    assert not list(docs.glob("plans/*.md"))
+    assert not list(docs.glob("specs/*.md"))
+    assert (docs / "INDEX.md").read_bytes() == index

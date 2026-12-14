@@ -67,7 +67,7 @@ Fetch the scaffold tarball from the powered-dev repo. Use a temp directory to st
 ```bash
 STAGING=$(mktemp -d)
 REPO_URL="https://github.com/8enji/powered-dev"
-VERSION="v0.1.0"
+VERSION="v0.2.0"
 
 # GitHub strips the leading v from the archive directory name.
 curl -fsSL "$REPO_URL/archive/refs/tags/$VERSION.tar.gz" -o "$STAGING/release.tar.gz" || exit 1

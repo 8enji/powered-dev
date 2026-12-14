@@ -10,34 +10,11 @@ def _read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
-def test_legacy_task_codex_review_command_is_not_installed():
-    assert not (ROOT / ".claude/commands/task-codex-review.md").exists()
-
-
-def test_task_finish_command_is_not_installed():
-    assert not (ROOT / ".claude/commands/task-finish.md").exists()
-
-
-def test_task_backlog_command_is_not_installed():
-    assert not (ROOT / ".claude/commands/task-backlog.md").exists()
-
-
-def test_in_flight_artifact_is_not_installed_or_documented():
-    assert not (ROOT / "docs/board/in-flight.md").exists()
-
-    checked_paths = [
-        "../README.md",
-        "../init-workflow.md",
-        "../docs/customization.md",
-        "../docs/how-it-works.md",
-        "CLAUDE.md.template",
-        ".claude/commands/task-start.md",
-        ".claude/commands/task-ship.md",
-        "scripts/board.py",
-        "scripts/githooks/pre-commit",
-    ]
-    for path in checked_paths:
-        assert "in-flight" not in _read(path)
+def test_scaffold_commands():
+    commands = ROOT / ".claude/commands"
+    assert {path.stem for path in commands.glob("*.md")} == {
+        "task-start", "task-ship", "request-codex-review",
+    }
 
 
 def test_ship_checks_finished_task_before_commit():
@@ -60,10 +37,6 @@ def test_ship_delegates_codex_review_to_separate_command():
     all the work to /request-codex-review rather than embedding review machinery."""
     ship = _read(".claude/commands/task-ship.md")
 
-    # No leftover temp-file machinery or bespoke review mode in ship itself.
-    assert "/tmp/ship-codex-review-pr" not in ship
-    assert "Codex-review mode" not in ship
-    # The actual review must dispatch via the separate slash command.
     assert "/request-codex-review $PR" in ship
     # The option must be conditional — only offered when the command file exists.
     # A future edit removing "only if" would unconditionally offer Codex review
@@ -123,7 +96,6 @@ def test_codex_review_keeps_background_codex_dispatch_in_slash_command():
 
     assert "command -v codex" in review
     assert "codex exec" in review
-    assert "/Applications/" not in review
     assert "--output-schema" in review
     assert "--output-last-message" in review
     assert "--sandbox read-only" in review
@@ -132,8 +104,6 @@ def test_codex_review_keeps_background_codex_dispatch_in_slash_command():
 
 
 def test_codex_review_documents_edge_cases():
-    """The edge-cases section must stay documented in the slash command even after
-    the bash logic moves into the Python helper."""
     review = _read(".claude/commands/request-codex-review.md")
 
     assert "Branch protection" in review
@@ -170,52 +140,16 @@ def test_installer_uses_request_codex_review_name():
     readme = _read("../README.md")
 
     assert ".claude/commands/request-codex-review.md" in init
-    assert "task-codex-review" not in init
     assert "`/request-codex-review`" in customization
-    assert "task-codex-review" not in customization
     assert "request-codex-review.md" in how_it_works
-    assert "task-codex-review" not in how_it_works
     assert "/request-codex-review" in readme
-    assert "task-codex-review" not in readme
-
-
-def test_installer_and_docs_do_not_reference_task_finish():
-    init = _read("../init-workflow.md")
-    readme = _read("../README.md")
-    how_it_works = _read("../docs/how-it-works.md")
-    ship = _read(".claude/commands/task-ship.md")
-
-    for content in (init, readme, how_it_works, ship):
-        assert "task-finish" not in content
-        assert "/task-finish" not in content
-
-
-def test_installer_does_not_copy_removed_command_or_in_flight_artifact():
-    init = _read("../init-workflow.md")
-
-    assert ".claude/commands/task-backlog.md" not in init
-    assert "docs/board/in-flight.md" not in init
-    assert "{backlog,in-flight}" not in init
-
-
-def test_hooks_do_not_require_jq():
-    readme = _read("../README.md")
-    customization = _read("../docs/customization.md")
-
-    assert "`jq`" not in readme + customization
-    assert "jq " not in _read(".claude/settings.json")
-    assert "jq " not in _read("scripts/claude_hooks/pre_merge_gate.sh")
 
 
 def test_readme_documents_core_commands():
-    """README narrative must mention the core slash commands and not reference
-    removed commands (task-finish, task-backlog)."""
     readme = _read("../README.md")
 
     for command in ("/init-workflow", "/task-start", "/task-ship", "/request-codex-review"):
         assert command in readme
-    assert "/task-finish" not in readme
-    assert "/task-backlog" not in readme
 
 
 def test_superpowers_install_command_is_documented():

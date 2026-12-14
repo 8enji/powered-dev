@@ -1,16 +1,13 @@
 """Ship CI watch helper.
 
 Tracks the state of `gh pr checks --watch` background runs and classifies
-the next action for the /task-ship slash command. Replaces the inline
-file-marker state machine that previously lived in task-ship.md.
+the next action for the /task-ship slash command.
 
 Usage:
     python ship_ci.py start --pr <int>
     python ship_ci.py next-action --pr <int>
     python ship_ci.py switch-mode --pr <int> --to all
 """
-
-from __future__ import annotations
 
 import argparse
 import json

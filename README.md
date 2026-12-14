@@ -40,12 +40,12 @@ To enforce the board gate on GitHub, require the `verify-plan-status` check in y
 
 ## Install
 
-These instructions pin the installer and scaffold to [v0.1.0](https://github.com/8enji/powered-dev/releases/tag/v0.1.0).
+These instructions pin the installer and scaffold to [v0.2.0](https://github.com/8enji/powered-dev/releases/tag/v0.2.0).
 
 In Claude Code, paste this into a git repo where you want the workflow installed:
 
 ```
-Set up the powered-dev workflow in this repo. The instructions are at https://raw.githubusercontent.com/8enji/powered-dev/v0.1.0/init-workflow.md — fetch them and follow them through.
+Set up the powered-dev workflow in this repo. The instructions are at https://raw.githubusercontent.com/8enji/powered-dev/v0.2.0/init-workflow.md — fetch them and follow them through.
 ```
 
 Claude fetches the bootstrap file, asks for a project description and a gate command (e.g., `make all`, `npm run lint && npm test`, `ruff check . && pytest`), wires up the hooks, installs the scaffold, and cleans up after itself.
@@ -57,7 +57,7 @@ One-time, from any git repo:
 
 ```bash
 mkdir -p .claude/commands
-curl -fsSL https://raw.githubusercontent.com/8enji/powered-dev/v0.1.0/init-workflow.md \
+curl -fsSL https://raw.githubusercontent.com/8enji/powered-dev/v0.2.0/init-workflow.md \
   -o .claude/commands/init-workflow.md
 ```
 
@@ -68,10 +68,6 @@ Then, in Claude Code:
 ```
 
 </details>
-
-## Updating an existing installation
-
-Compare your files with the [v0.1.0 scaffold](https://github.com/8enji/powered-dev/tree/v0.1.0/scaffold). Copy `scripts/ship_ci.py` and refresh `task-ship.md`. If you use Codex review, copy `scripts/codex_review.py` and refresh `request-codex-review.md` too. Update `scripts/board.py`, `scripts/claude_hooks/pre_merge_gate.sh` and the board workflow. Merge the new pre-commit command into `.claude/settings.json`, replacing `__GATE_CMD__` with your existing gate. Keep your board, plans, custom hooks and project instructions.
 
 ## Requirements
 

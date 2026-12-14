@@ -13,7 +13,3 @@ _(none)_
 ## Abandoned / superseded
 
 _(none)_
-
-## Legacy (unfrontmattered)
-
-_(none)_

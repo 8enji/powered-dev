@@ -67,4 +67,4 @@ Inspect the helper's final stdout line:
 - **PR force-pushed mid-review**: `commit_id` pins inline anchors; stale anchors fail validation → degraded body-only path catches it.
 - **More findings than GitHub's per-review cap (~250)**: GitHub returns 422; body-only fallback catches it.
 - **`$FOCUS` contains shell metacharacters**: the helper writes the focus to the prompt file as text. Never evaluate it as shell code.
-- **Forensic files**: `/tmp/codex-review-<key>/` is left in place until the next invocation for the same key overwrites it.
+- **Forensic files**: `/tmp/codex-review.<session>/<kind>-<key>/` is left in place until the next invocation for the same key overwrites it.

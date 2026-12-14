@@ -7,11 +7,11 @@ severity histogram, event computation, and output rendering.
 CLI entry points (`prepare` and `finish`) are invoked by the slash command.
 Pure functions are exposed for direct testing.
 """
-from __future__ import annotations
-
 import json
 import re
 import shlex
+import shutil
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -44,7 +44,7 @@ def parse_arguments(arg_string: str, current_branch: str) -> ParsedArgs:
     first = parts[0]
     focus = parts[1].strip() if len(parts) > 1 else ""
 
-    if first in ("local", "--local"):
+    if first == "local":
         return ParsedArgs(mode="local", identifier=None, focus=focus)
 
     if first.isdigit():
@@ -69,13 +69,11 @@ class ReviewPaths:
     event: Path
     review_root: Path           # holds the path to where codex should `cd` (PR worktree or repo root)
     dispatch_env: Path          # `key=value\n` pairs the slash command sources
-    latest_pointer: Path        # /tmp/codex-review[.<session>].latest
+    latest_pointer: Path        # /tmp/codex-review.<session>.latest
 
 
-def _latest_pointer_path(tmp_root: Path, session: str | None) -> Path:
-    if session:
-        return tmp_root / f"codex-review.{session}.latest"
-    return tmp_root / "codex-review.latest"
+def _latest_pointer_path(tmp_root: Path, session: str) -> Path:
+    return tmp_root / f"codex-review.{session}.latest"
 
 
 def review_paths(
@@ -84,20 +82,14 @@ def review_paths(
     *,
     tmp_root: Path = Path("/tmp"),
     create: bool = False,
-    session: str | None = None,
+    session: str,
 ) -> ReviewPaths:
-    """Compute the per-review directory layout.
-
-    All artifacts for one review live under `<tmp_root>/codex-review-<kind>-<key>/`.
-    The latest-pointer file lives at `<tmp_root>/codex-review.<session>.latest` (or
-    `codex-review.latest` when no session id is supplied) and stores the most recent
-    review_dir path so the wake handler can find it without env vars. The session id
-    is provided by the slash command as `$PPID` so concurrent Claude sessions never
-    clobber each other's pointers.
-    """
-    review_dir = tmp_root / f"codex-review-{kind}-{key}"
+    """Scope artifacts and the wake handler's pointer to the invoking session."""
+    review_dir = tmp_root / f"codex-review.{session}" / f"{kind}-{key}"
     if create:
-        review_dir.mkdir(parents=True, exist_ok=True)
+        if review_dir.exists():
+            shutil.rmtree(review_dir)
+        review_dir.mkdir(parents=True)
     return ReviewPaths(
         review_dir=review_dir,
         state=review_dir / "state.json",
@@ -117,8 +109,6 @@ def validate_findings_payload(text: str) -> tuple[dict | None, str | None]:
     """Parse and validate codex's last-message output.
 
     Returns (parsed_dict, None) on success, or (None, error_message) on failure.
-    Failure modes mirror the previous shell `jq -e` check: not JSON, missing summary,
-    non-string summary, non-array findings.
     """
     try:
         data = json.loads(text)
@@ -144,8 +134,7 @@ def filter_findings(
 ) -> tuple[list[dict], int]:
     """Drop findings whose `path` is not in the touched-files diff set.
 
-    Returns (kept_findings, dropped_count). Mirrors the previous shell `jq` filter
-    that compared each finding's path against the diff's --name-only output.
+    Returns (kept_findings, dropped_count).
     """
     touched = set(touched_files)
     kept = [f for f in findings if f.get("path") in touched]
@@ -268,35 +257,13 @@ def build_review_comments(findings: list[dict]) -> list[dict]:
     ]
 
 
-_CONFIG_LINE_RE = re.compile(r'^([a-zA-Z_]+)\s*=\s*"?([^"]+?)"?\s*$')
-
-
 def read_codex_config(path: Path) -> dict[str, str]:
-    """Read `model` and `model_reasoning_effort` from ~/.codex/config.toml.
-
-    Mirrors the previous shell `grep -E '...' | sed -E '...'` pipeline. Takes the
-    first occurrence of each key so values inside `[profile.*]` sections don't
-    shadow the top-level defaults. Missing file or keys → 'default'.
-    """
-    result = {"model": "default", "reasoning": "default"}
-    if not path.exists():
-        return result
-    seen: set[str] = set()
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or line.startswith("["):
-            continue
-        m = _CONFIG_LINE_RE.match(line)
-        if not m:
-            continue
-        key, val = m.group(1), m.group(2).strip()
-        if key == "model" and "model" not in seen:
-            result["model"] = val
-            seen.add("model")
-        elif key == "model_reasoning_effort" and "reasoning" not in seen:
-            result["reasoning"] = val
-            seen.add("reasoning")
-    return result
+    """Read the top-level model and reasoning settings."""
+    config = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return {
+        "model": config.get("model", "default"),
+        "reasoning": config.get("model_reasoning_effort", "default"),
+    }
 
 
 _METADATA_BLOCK_KEYS = {"Touched files", "Diffs available on disk"}
@@ -406,7 +373,7 @@ from typing import Callable
 CommandRunner = Callable[[list[str]], tuple[str, str, int]]
 
 
-class NoPRForBranchError(LookupError):
+class NoPRForBranchError(Exception):
     """`gh pr view` cleanly reports no PR exists for the current branch.
 
     Distinguished from generic LookupError (auth/network/other gh failures) so
@@ -455,7 +422,7 @@ def resolve_pr_metadata(
     identifier numeric → use current repo's owner/name (gh repo view).
     identifier `owner/repo#N` or URL → extract directly.
 
-    Raises LookupError if `gh pr view` reports no PR.
+    Raises NoPRForBranchError for a branch without a PR and LookupError for lookup failures.
     """
     if runner is None:
         runner = _default_runner
@@ -517,7 +484,7 @@ def setup_pr_worktree(invoking_repo: Path, worktree_path: Path, pr_sha_or_ref: s
     Removes any prior worktree at this path first. Caller is responsible for cleanup.
     `pr_sha_or_ref` can be a refspec name (e.g. `refs/remotes/origin/pr-123-head`) or SHA.
     """
-    # Prune stale registrations first: `_clear_prior_dir` may have deleted the
+    # Prune stale registrations first: review setup may have deleted the
     # worktree directory externally, leaving git's registration dangling. On macOS
     # `/tmp` resolves to `/private/tmp`, so a string-compare of the listing path
     # against `worktree_path` wouldn't catch it. Pruning sidesteps both issues.
@@ -591,17 +558,6 @@ def _resolve_paths(env_var: str, default: Path) -> Path:
     return Path(os.environ.get(env_var, str(default)))
 
 
-def _clear_prior_dir(kind: str, key: str, tmp_root: Path) -> None:
-    """Wipe a prior review directory so its files don't leak into the new run.
-
-    Preserves invariant #9: forensic files survive only until the next run for
-    the same (kind, key) pair. New runs see a clean slate.
-    """
-    prior = tmp_root / f"codex-review-{kind}-{key}"
-    if prior.exists():
-        subprocess.run(["rm", "-rf", str(prior)], check=False)
-
-
 def _write_dispatch_env(path: Path, **values: object) -> None:
     """Write a sourceable `KEY=value` file with shell-safe quoting.
 
@@ -619,11 +575,10 @@ def _do_prepare_local(
     tmp_root: Path,
     prompt_source: Path,
     schema_path: Path,
-    session: str | None,
+    session: str,
 ) -> int:
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    review_id = f"{ts}-{_head_short_sha(repo)}"
-    _clear_prior_dir("local", review_id, tmp_root)
+    review_id = f"{ts}-{_head_short_sha(repo)}-{session}"
     paths = review_paths("local", review_id, tmp_root=tmp_root, create=True, session=session)
     evidence = collect_local_evidence(repo, paths.review_dir)
     if not evidence.touched_files:
@@ -672,8 +627,8 @@ def _do_prepare_local(
 
 
 def _do_prepare(args: argparse.Namespace) -> int:
-    arg_string = args.arguments or ""
-    session = args.session or None
+    arg_string = args.arguments
+    session = args.session
     repo = Path.cwd()
     branch = _current_branch(repo)
     parsed = parse_arguments(arg_string, current_branch=branch)
@@ -701,7 +656,6 @@ def _do_prepare(args: argparse.Namespace) -> int:
         print(str(e), file=sys.stderr)
         return 2
 
-    _clear_prior_dir("pr", meta.pr, tmp_root)
     paths = review_paths("pr", meta.pr, tmp_root=tmp_root, create=True, session=session)
     if parsed.mode == "pr-explicit":
         wt = paths.review_dir / "worktree"
@@ -765,7 +719,7 @@ def _parse_exit_status(status_text: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def _read_review_dir(session: str | None = None) -> Path:
+def _read_review_dir(session: str) -> Path:
     tmp_root = Path(os.environ.get("CODEX_REVIEW_TMP_ROOT", "/tmp"))
     pointer = _latest_pointer_path(tmp_root, session)
     if not pointer.exists():
@@ -825,19 +779,26 @@ def _finish_local(state: dict, review_dir: Path, *, today: str) -> int:
 def _run_docs_index_and_stage(repo: Path, report_path: Path) -> None:
     """Regenerate the docs index and stage the report + index."""
     subprocess.run(
-        ["python3", "scripts/docs_index.py", "regenerate"],
-        cwd=str(repo), capture_output=True,
+        [sys.executable, "scripts/docs_index.py", "regenerate"],
+        cwd=str(repo), check=True, stdout=subprocess.DEVNULL,
     )
     subprocess.run(
         ["git", "-C", str(repo), "add", str(report_path.relative_to(repo)),
          "docs/superpowers/INDEX.md"],
-        capture_output=True,
+        check=True,
     )
 
 
 def _do_finish(args: argparse.Namespace) -> int:
-    review_dir = _read_review_dir(args.session or None)
+    review_dir = _read_review_dir(args.session)
     state = json.loads((review_dir / "state.json").read_text(encoding="utf-8"))
+
+    if state.get("mode") not in ("local", "pr"):
+        print("Invalid review mode", file=sys.stderr)
+        return 1
+    if state["mode"] == "pr" and not {"invoking_repo", "worktree_path"} <= state.keys():
+        print("Missing PR review paths", file=sys.stderr)
+        return 1
 
     status_file = review_dir / "status"
     if not status_file.exists():
@@ -852,8 +813,8 @@ def _do_finish(args: argparse.Namespace) -> int:
             tail = "\n".join(lines)
         print(f"Codex exit code: {exit_code}\n{tail}", file=sys.stderr)
         if state["mode"] == "pr":
-            invoking = Path(state.get("invoking_repo") or state["review_root"])
-            wt = state.get("worktree_path", "")
+            invoking = Path(state["invoking_repo"])
+            wt = state["worktree_path"]
             if wt:
                 cleanup_pr_worktree(invoking, Path(wt))
         return 1
@@ -885,8 +846,8 @@ def _finish_pr(state: dict, review_dir: Path) -> int:
     last_message = (review_dir / "last-message.json").read_text(encoding="utf-8")
     parsed, err = validate_findings_payload(last_message)
 
-    invoking_repo = Path(state.get("invoking_repo") or state["review_root"])
-    worktree_path = state.get("worktree_path", "")
+    invoking_repo = Path(state["invoking_repo"])
+    worktree_path = state["worktree_path"]
 
     if parsed is None:
         banner = (
@@ -982,6 +943,12 @@ def _finish_pr(state: dict, review_dir: Path) -> int:
     return 1
 
 
+def _session_id(value: str) -> str:
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("expected a numeric review session")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="codex_review")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -990,8 +957,8 @@ def main(argv: list[str] | None = None) -> int:
     p_prep.add_argument("arguments", nargs="?", default="")
     p_prep.add_argument(
         "--session",
-        default="",
-        help="Opaque session id (typically $PPID) used to namespace the latest-pointer "
+        required=True, type=_session_id,
+        help="Numeric session id (typically $PPID) used to namespace the latest-pointer "
              "file so concurrent Claude sessions do not clobber each other.",
     )
     p_prep.set_defaults(func=_do_prepare)
@@ -999,8 +966,8 @@ def main(argv: list[str] | None = None) -> int:
     p_fin = sub.add_parser("finish", help="Finalize a codex review after dispatch.")
     p_fin.add_argument(
         "--session",
-        default="",
-        help="Opaque session id (typically $PPID); must match the value passed to "
+        required=True, type=_session_id,
+        help="Numeric session id (typically $PPID); must match the value passed to "
              "`prepare` so the wake handler reads the right latest-pointer.",
     )
     p_fin.set_defaults(func=_do_finish)
