@@ -3,6 +3,8 @@
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from docs_index import build_index, lint
 
 
@@ -37,7 +39,6 @@ def _setup_docs(tmp_path: Path) -> Path:
         # Example plan
     """))
 
-    (docs / "plans" / "legacy-no-frontmatter.md").write_text("# Legacy\n\nNo frontmatter.\n")
     return docs
 
 
@@ -46,10 +47,8 @@ def test_build_index_sections(tmp_path):
     index = build_index(docs)
     assert "## Active" in index
     assert "## Recently done" in index
-    assert "## Legacy (unfrontmattered)" in index
     assert "2026-05-21-example-design.md" in index
     assert "2026-05-21-example.md" in index
-    assert "legacy-no-frontmatter.md" in index
 
 
 def test_build_index_empty(tmp_path):
@@ -57,7 +56,7 @@ def test_build_index_empty(tmp_path):
     for sub in ("specs", "plans", "reports", "handoffs"):
         (docs / sub).mkdir(parents=True)
     index = build_index(docs)
-    assert "_(none)_" in index
+    assert index == (Path(__file__).resolve().parents[1] / "docs/superpowers/INDEX.md").read_text()
 
 
 def test_lint_valid(tmp_path):
@@ -185,3 +184,20 @@ def test_fmt_entry_renders_list_as_bracketed_comma_join(tmp_path):
 
     index = build_index(docs)
     assert "prs: [42, 51]" in index
+
+
+@pytest.mark.parametrize("content", [
+    "# No metadata",
+    "---\nstatus: done\n",
+    "---\ntype: spec\nstatus: invalid\ndate: 2026-01-01\nsummary: Example\n---\n",
+    "---\ntype: spec\nstatus: done\ndate: 2026-01-01\nsummary: Example\nrelated:\n  prs: 42\n---\n",
+    "---\ntype: spec\nstatus: done\ndate: 2026-01-01\nsummary: Example\nrelated:\n  pr: 42\n---\n",
+])
+def test_invalid_documents_block_indexing_and_lint(tmp_path, content):
+    docs = _setup_docs(tmp_path)
+    path = docs / "specs" / "invalid.md"
+    path.write_text(content)
+    errors, _ = lint([path])
+    assert "invalid.md" in errors[0]
+    with pytest.raises(ValueError, match="invalid.md"):
+        build_index(docs)

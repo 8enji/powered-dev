@@ -87,7 +87,7 @@ def test_start_rejects_duplicate_active_plan(tmp_path):
         assert exc_info.value.code == 1
 
 
-def test_start_stages_backlog_plan_and_index_without_in_flight(tmp_path):
+def test_start_stages_backlog_plan_and_index(tmp_path):
     docs = tmp_path / "docs" / "superpowers"
     plans = docs / "plans"
     specs = docs / "specs"
@@ -95,7 +95,6 @@ def test_start_stages_backlog_plan_and_index_without_in_flight(tmp_path):
     backlog = tmp_path / "docs" / "board" / "backlog.md"
     backlog.parent.mkdir(parents=True)
     backlog.write_text("## New Task\n\nSome notes.\n")
-    in_flight = tmp_path / "docs" / "board" / "in-flight.md"
 
     with (
         mock.patch.object(board, "DOCS_ROOT", docs),
@@ -110,19 +109,14 @@ def test_start_stages_backlog_plan_and_index_without_in_flight(tmp_path):
         board._cmd_start("New Task", "lite")
 
     staged = git_add.call_args.args[0]
-    assert backlog in staged
-    assert plans / "2026-05-21-new-task.md" in staged
-    assert index in staged
-    assert in_flight not in staged
-    assert not in_flight.exists()
+    assert set(staged) == {backlog, plans / "2026-05-21-new-task.md", index}
 
 
-def test_finish_stages_plan_and_index_without_in_flight(tmp_path):
+def test_finish_stages_plan_and_index(tmp_path):
     docs = tmp_path / "docs" / "superpowers"
     plans = docs / "plans"
     index = docs / "INDEX.md"
     plan = _make_plan(plans, "Active Task", "active", "feature/active")
-    in_flight = tmp_path / "docs" / "board" / "in-flight.md"
 
     with (
         mock.patch.object(board, "DOCS_ROOT", docs),
@@ -134,16 +128,7 @@ def test_finish_stages_plan_and_index_without_in_flight(tmp_path):
         board._cmd_finish()
 
     staged = git_add.call_args.args[0]
-    assert plan in staged
-    assert index in staged
-    assert in_flight not in staged
-    assert not in_flight.exists()
-
-
-def test_board_module_has_no_in_flight_symbols():
-    """Negative covenant: in-flight artifact and its helpers are fully removed."""
-    for name in ("IN_FLIGHT_PATH", "AUTO_HEADER", "build_in_flight", "_fmt_inflight_entry"):
-        assert not hasattr(board, name), f"board.{name} should be removed"
+    assert set(staged) == {plan, index}
 
 
 def test_start_creates_ad_hoc_when_title_absent_from_backlog(tmp_path):
@@ -686,7 +671,7 @@ def test_set_pr_defaults_branch_to_current(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# parse_merge_branches — replaces fragile `awk '{print $NF}'` extraction
+# parse_merge_branches
 # ---------------------------------------------------------------------------
 
 
@@ -1143,3 +1128,28 @@ def test_add_utf8_bom_backlog(tmp_path):
         with pytest.raises(SystemExit) as exc_info:
             board._cmd_add("Existing", None, None)
         assert exc_info.value.code == 1
+
+
+@pytest.mark.parametrize("content", [
+    "# Untitled plan",
+    "---\nstatus: active\ntype: plan\nbranch: feature/x\ndate: 2026-05-24\nsummary: Test\n---\n",
+])
+def test_gate_rejects_invalid_plans(tmp_path, content):
+    (tmp_path / "invalid.md").write_text(content)
+    rc, message = check_branch_active("feature/x", plans_root=tmp_path)
+    assert rc == 1
+    assert "invalid.md" in message
+
+
+def test_invalid_spec_does_not_partially_record_pr(tmp_path, monkeypatch):
+    plans, specs = tmp_path / "plans", tmp_path / "specs"
+    specs.mkdir()
+    spec = specs / "example.md"
+    spec.write_text("---\nstatus: done\ntype: spec\ndate: 2026-05-24\nsummary: Test\nrelated:\n  prs: 42\n---\n")
+    plan = _make_plan(plans, "Test", "done", "feature/x", "full", spec.name)
+    monkeypatch.setattr(board, "PLANS_ROOT", plans)
+    monkeypatch.setattr(board, "SPECS_ROOT", specs)
+    before = plan.read_text(), spec.read_text()
+    with pytest.raises(ValueError, match="related.prs"):
+        board._cmd_set_pr(51, "feature/x")
+    assert (plan.read_text(), spec.read_text()) == before

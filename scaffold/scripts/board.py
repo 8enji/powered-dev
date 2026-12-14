@@ -16,8 +16,6 @@ Usage:
     python board.py check-pr <branch>
 """
 
-from __future__ import annotations
-
 import argparse
 import re
 import shlex
@@ -28,7 +26,6 @@ from pathlib import Path
 from typing import Any
 
 import docs_index
-from frontmatter import parse_frontmatter
 
 # ---------------------------------------------------------------------------
 # Path constants
@@ -122,15 +119,14 @@ def _git_add(paths: list[Path]) -> None:
 # ---------------------------------------------------------------------------
 
 def _collect_plans(plans_root: Path) -> list[tuple[Path, dict[str, Any]]]:
-    """Return list of (path, frontmatter_dict) for all plans with frontmatter."""
-    results: list[tuple[Path, dict[str, Any]]] = []
-    if not plans_root.is_dir():
-        return results
-    for p in sorted(plans_root.glob("*.md")):
-        fm = parse_frontmatter(p)
-        if fm is not None:
-            results.append((p, fm))
-    return results
+    """Read every plan. An invalid plan must not pass the merge gate."""
+    plans = []
+    for path in sorted(plans_root.glob("*.md")):
+        fm = docs_index.read_document(path)
+        if fm["type"] != "plan":
+            raise ValueError(f"{path.name}: expected type `plan`")
+        plans.append((path, fm))
+    return plans
 
 
 def lint_backlog(backlog_path: Path) -> list[str]:
@@ -173,11 +169,14 @@ def check_branch_active(branch: str, plans_root: Path | None = None) -> tuple[in
     The plans_root kwarg defaults to PLANS_ROOT but allows test override.
     """
     root = plans_root if plans_root is not None else PLANS_ROOT
-    all_plans = _collect_plans(root)
+    try:
+        all_plans = _collect_plans(root)
+    except ValueError as exc:
+        return 1, str(exc)
 
     for path, fm in all_plans:
-        if fm.get("branch") == branch and fm.get("status") == "active":
-            summary = fm.get("summary", path.stem)
+        if fm["branch"] == branch and fm["status"] == "active":
+            summary = fm["summary"]
             msg = (
                 f"Branch '{branch}' has an active plan: '{summary}'. "
                 f"Run `board.py finish` or `board.py abandon` before merging."
@@ -382,18 +381,9 @@ def _edit_frontmatter_related(path: Path, mutator) -> None:
     `related:` block is fully rewritten using `key: value` for scalars and
     `key: [v1, v2]` for lists.
     """
-    text = path.read_text(encoding="utf-8")
-    lines = text.split("\n")
-
-    if not lines or lines[0] != "---":
-        return  # No frontmatter; nothing to edit
-    fm_end = None
-    for i in range(1, len(lines)):
-        if lines[i] == "---":
-            fm_end = i
-            break
-    if fm_end is None:
-        return  # Malformed frontmatter
+    fm = docs_index.read_document(path)
+    lines = path.read_text(encoding="utf-8").split("\n")
+    fm_end = lines.index("---", 1)
 
     related_start = None
     related_end = None
@@ -409,11 +399,7 @@ def _edit_frontmatter_related(path: Path, mutator) -> None:
             related_end = j
             break
 
-    fm = parse_frontmatter(path) or {}
-    current = fm.get("related")
-    current_related: dict[str, Any] = current if isinstance(current, dict) else {}
-
-    new_related = mutator(dict(current_related))
+    new_related = mutator(fm.get("related", {}).copy())
 
     if new_related:
         related_lines = ["related:"]
@@ -449,8 +435,6 @@ def _append_related_list(path: Path, key: str, value: int) -> None:
     """
     def mutator(d: dict[str, Any]) -> dict[str, Any]:
         existing = d.get(key, [])
-        if not isinstance(existing, list):
-            existing = [existing] if existing else []
         if str(value) not in [str(x) for x in existing]:
             existing.append(value)
         d[key] = existing
@@ -462,7 +446,7 @@ def _find_active_plan_for_branch(branch: str) -> tuple[Path, dict[str, Any]] | N
     """Find the one active plan for a branch. Returns (path, fm) or None."""
     all_plans = _collect_plans(PLANS_ROOT)
     for path, fm in all_plans:
-        if fm.get("branch") == branch and fm.get("status") == "active":
+        if fm["branch"] == branch and fm["status"] == "active":
             return path, fm
     return None
 
@@ -473,7 +457,7 @@ def _find_done_plans_for_branch(branch: str) -> list[tuple[Path, dict[str, Any]]
     return [
         (path, fm)
         for path, fm in all_plans
-        if fm.get("branch") == branch and fm.get("status") == "done"
+        if fm["branch"] == branch and fm["status"] == "done"
     ]
 
 
@@ -483,12 +467,23 @@ def _other_active_plans_reference_spec(plan_to_exclude: Path, spec_name: str) ->
     for path, fm in all_plans:
         if path == plan_to_exclude:
             continue
-        if fm.get("status") != "active":
+        if fm["status"] != "active":
             continue
         related = fm.get("related")
         if isinstance(related, dict) and related.get("spec") == spec_name:
             return True
     return False
+
+
+def _linked_spec(plan: dict[str, Any]) -> Path | None:
+    if plan["tier"] == "lite":
+        return None
+    path = SPECS_ROOT / plan["related"]["spec"]
+    if not path.exists():
+        return None
+    if docs_index.read_document(path)["type"] != "spec":
+        raise ValueError(f"{path.name}: expected type `spec`")
+    return path
 
 
 def _finish_or_abandon(new_status: str) -> None:
@@ -500,26 +495,20 @@ def _finish_or_abandon(new_status: str) -> None:
         sys.exit(1)
 
     plan_path, fm = result
-    tier = fm.get("tier", "lite")
+    spec_path = _linked_spec(fm)
     touched: list[Path] = [plan_path]
 
     # Flip the plan status
     _flip_status_in_file(plan_path, new_status)
     print(f"Updated {plan_path.name}: status -> {new_status}")
 
-    # For full tier, also flip the spec if not shared
-    if tier == "full":
-        related = fm.get("related")
-        if isinstance(related, dict) and "spec" in related:
-            spec_name = related["spec"]
-            spec_path = SPECS_ROOT / spec_name
-            if spec_path.exists():
-                if not _other_active_plans_reference_spec(plan_path, spec_name):
-                    _flip_status_in_file(spec_path, new_status)
-                    print(f"Updated {spec_path.name}: status -> {new_status}")
-                    touched.append(spec_path)
-                else:
-                    print(f"Skipping spec {spec_name} — referenced by another active plan.")
+    if spec_path:
+        if not _other_active_plans_reference_spec(plan_path, spec_path.name):
+            _flip_status_in_file(spec_path, new_status)
+            print(f"Updated {spec_path.name}: status -> {new_status}")
+            touched.append(spec_path)
+        else:
+            print(f"Skipping spec {spec_path.name} — referenced by another active plan.")
 
     _regen_index()
     touched.append(INDEX_PATH)
@@ -566,24 +555,17 @@ def _cmd_set_pr(pr: int, branch: str | None) -> None:
         sys.exit(1)
 
     plan_path, fm = matches[0]
+    spec_path = _linked_spec(fm)
     touched: list[Path] = []
 
     _set_related_scalar(plan_path, "pr", pr)
     print(f"Updated {plan_path.name}: related.pr -> {pr}")
     touched.append(plan_path)
 
-    tier = fm.get("tier", "lite")
-    if tier == "full":
-        related = fm.get("related")
-        if isinstance(related, dict) and "spec" in related:
-            spec_name = related["spec"]
-            spec_path = SPECS_ROOT / spec_name
-            if spec_path.exists():
-                _append_related_list(spec_path, "prs", pr)
-                print(f"Updated {spec_path.name}: appended {pr} to related.prs")
-                touched.append(spec_path)
-            else:
-                print(f"Skipping spec {spec_name} — file does not exist.")
+    if spec_path:
+        _append_related_list(spec_path, "prs", pr)
+        print(f"Updated {spec_path.name}: appended {pr} to related.prs")
+        touched.append(spec_path)
 
     _regen_index()
     touched.append(INDEX_PATH)
@@ -683,7 +665,7 @@ def _cmd_start(title: str, tier: str) -> None:
     existing = _find_active_plan_for_branch(branch)
     if existing is not None:
         plan_path, fm = existing
-        print(f"ERROR: Branch '{branch}' already has an active plan: '{fm.get('summary', plan_path.stem)}'.")
+        print(f"ERROR: Branch '{branch}' already has an active plan: '{fm['summary']}'.")
         print("Finish or abandon the current task before starting a new one.")
         sys.exit(1)
 
@@ -812,6 +794,10 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
 
+    # These commands regenerate the whole index. Check inputs before editing files.
+    if args.command in {"start", "finish", "abandon", "set-pr"}:
+        docs_index.collect_documents(DOCS_ROOT)
+
     if args.command == "lint-backlog":
         _cmd_lint_backlog()
     elif args.command == "start":
@@ -833,4 +819,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as exc:
+        sys.exit(f"ERROR: {exc}")

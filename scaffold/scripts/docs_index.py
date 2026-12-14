@@ -5,8 +5,6 @@ Usage:
     python docs_index.py lint [file ...]     # validate frontmatter
 """
 
-from __future__ import annotations
-
 import argparse
 import sys
 from pathlib import Path
@@ -33,7 +31,7 @@ INDEX_PATH = DOCS_ROOT / "INDEX.md"
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _collect(docs_root: Path) -> list[dict[str, Any]]:
+def collect_documents(docs_root: Path) -> list[dict[str, Any]]:
     """Walk tracked dirs and return list of record dicts."""
     records: list[dict[str, Any]] = []
     for subdir in TRACKED_DIRS:
@@ -41,7 +39,7 @@ def _collect(docs_root: Path) -> list[dict[str, Any]]:
         if not d.is_dir():
             continue
         for p in sorted(d.glob("*.md")):
-            fm = parse_frontmatter(p)
+            fm = read_document(p)
             rel = p.relative_to(docs_root)
             records.append({
                 "path": rel.as_posix(),
@@ -57,12 +55,9 @@ def _fmt_entry(rec: dict[str, Any]) -> str:
     name = rec["name"]
     path = rec["path"]
 
-    if fm is None:
-        return f"- [`{name}`]({path})"
-
-    date = fm.get("date", "")
-    doc_type = fm.get("type", "")
-    summary = fm.get("summary", "")
+    date = fm["date"]
+    doc_type = fm["type"]
+    summary = fm["summary"]
 
     # Build related extras string. Render list values as [v1, v2] (no quotes).
     extras: list[str] = []
@@ -88,28 +83,20 @@ def _fmt_entry(rec: dict[str, Any]) -> str:
 
 def build_index(docs_root: Path) -> str:
     """Build and return the full INDEX.md content string."""
-    records = _collect(docs_root)
+    records = collect_documents(docs_root)
 
     active: list[dict] = []
     done: list[dict] = []
-    legacy: list[dict] = []
     abandoned: list[dict] = []
 
     for rec in records:
-        fm = rec["frontmatter"]
-        if fm is None:
-            legacy.append(rec)
-        else:
-            status = fm.get("status", "")
-            if status in ("draft", "active"):
-                active.append(rec)
-            elif status == "done":
-                done.append(rec)
-            elif status in ("abandoned", "superseded"):
-                abandoned.append(rec)
-            else:
-                # Unknown status — treat as active
-                active.append(rec)
+        status = rec["frontmatter"]["status"]
+        if status in ("draft", "active"):
+            active.append(rec)
+        elif status == "done":
+            done.append(rec)
+        elif status in ("abandoned", "superseded"):
+            abandoned.append(rec)
 
     # Limit recently done to 20
     done_limited = done[-20:] if len(done) > 20 else done
@@ -153,86 +140,67 @@ def build_index(docs_root: Path) -> str:
     else:
         lines.append("_(none)_")
 
-    lines += [
-        "",
-        "## Legacy (unfrontmattered)",
-        "",
-    ]
-
-    if legacy:
-        for rec in legacy:
-            lines.append(_fmt_entry(rec))
-    else:
-        lines.append("_(none)_")
-
     lines.append("")
     return "\n".join(lines)
 
 
-def lint(paths: list[Path]) -> tuple[list[str], list[str]]:
-    """Validate frontmatter in the given files.
+def read_document(path: Path, warnings: list[str] | None = None) -> dict[str, Any]:
+    """Validate a document before indexing it or using it in a board operation."""
+    fm = parse_frontmatter(path)
+    name = path.name
+    for field in REQUIRED_FIELDS:
+        if not fm.get(field):
+            raise ValueError(f"{name}: missing required field `{field}`")
+    status = fm["status"]
+    if not isinstance(status, str) or status not in VALID_STATUS:
+        raise ValueError(f"{name}: invalid status `{status}`")
+    doc_type = fm["type"]
+    if not isinstance(doc_type, str) or doc_type not in VALID_TYPE:
+        raise ValueError(f"{name}: invalid type `{doc_type}`")
+    related = fm.get("related", {})
+    if not isinstance(related, dict):
+        raise ValueError(f"{name}: `related` must be a mapping")
+    if doc_type == "spec" and "pr" in related:
+        raise ValueError(f"{name}: specs require `related.prs` for PR references")
+    if doc_type == "plan" and "prs" in related:
+        raise ValueError(f"{name}: plans require `related.pr` for PR references")
+    if "prs" in related:
+        prs = related["prs"]
+        if not isinstance(prs, list) or not all(n.isdecimal() and int(n) > 0 for n in prs):
+            raise ValueError(f"{name}: `related.prs` must be an inline list of PR numbers")
+    if "pr" in related:
+        pr = related["pr"]
+        if not isinstance(pr, str) or not pr.isdecimal() or int(pr) < 1:
+            raise ValueError(f"{name}: `related.pr` must be a single PR number")
+    if doc_type == "plan":
+        for field in ("branch", "tier"):
+            if not isinstance(fm.get(field), str) or not fm[field]:
+                raise ValueError(f"{name}: plan missing required field `{field}`")
+    if "tier" in fm:
+        tier = fm["tier"]
+        if not isinstance(tier, str) or tier not in VALID_TIER:
+            raise ValueError(f"{name}: invalid tier `{tier}`")
+        if tier == "full" and not (isinstance(related.get("spec"), str) and related["spec"]):
+            raise ValueError(f"{name}: tier `full` requires `related.spec`")
+        if tier == "lite" and "spec" in related:
+            raise ValueError(f"{name}: tier `lite` forbids `related.spec`")
+    if warnings is not None and status == "done":
+        if doc_type == "plan" and not related.get("pr"):
+            warnings.append(f"{name}: status `done` without `related.pr`")
+        if doc_type == "spec" and not related.get("prs"):
+            warnings.append(f"{name}: status `done` without `related.prs`")
+    return fm
 
-    Returns (errors, warnings).
-    """
+
+def lint(paths: list[Path]) -> tuple[list[str], list[str]]:
+    """Return validation errors and warnings for all supplied paths."""
     errors: list[str] = []
     warnings: list[str] = []
-
-    for p in paths:
-        fm = parse_frontmatter(p)
-        if fm is None:
-            # No frontmatter — not an error for legacy files, skip
-            continue
-
-        name = p.name
-
-        # Check required fields
-        for field in REQUIRED_FIELDS:
-            if field not in fm or fm[field] == "":
-                errors.append(f"{name}: missing required field `{field}`")
-
-        # Validate status enum
-        status = fm.get("status", "")
-        if status and status not in VALID_STATUS:
-            errors.append(f"{name}: invalid status `{status}` (must be one of {sorted(VALID_STATUS)})")
-
-        # Validate type enum
-        doc_type = fm.get("type", "")
-        if doc_type and doc_type not in VALID_TYPE:
-            errors.append(f"{name}: invalid type `{doc_type}` (must be one of {sorted(VALID_TYPE)})")
-
-        # Plans require branch and tier
-        if doc_type == "plan":
-            if "branch" not in fm or fm["branch"] == "":
-                errors.append(f"{name}: plan missing required field `branch`")
-            if "tier" not in fm or fm["tier"] == "":
-                errors.append(f"{name}: plan missing required field `tier`")
-
-        # Validate tier if present
-        tier = fm.get("tier", "")
-        if tier:
-            if tier not in VALID_TIER:
-                errors.append(f"{name}: invalid tier `{tier}` (must be one of {sorted(VALID_TIER)})")
-            else:
-                related = fm.get("related")
-                has_spec = isinstance(related, dict) and "spec" in related
-
-                if tier == "full" and not has_spec:
-                    errors.append(f"{name}: tier `full` requires `related.spec`")
-                elif tier == "lite" and has_spec:
-                    errors.append(f"{name}: tier `lite` forbids `related.spec`")
-
-        # Warn if done without the type-appropriate PR reference
-        if status == "done":
-            related = fm.get("related")
-            related_dict = related if isinstance(related, dict) else {}
-            if doc_type == "plan":
-                if "pr" not in related_dict:
-                    warnings.append(f"{name}: status `done` without `related.pr`")
-            elif doc_type == "spec":
-                prs = related_dict.get("prs")
-                if not isinstance(prs, list) or len(prs) == 0:
-                    warnings.append(f"{name}: status `done` without `related.prs`")
-
+    for path in paths:
+        try:
+            read_document(path, warnings)
+        except ValueError as exc:
+            errors.append(str(exc))
     return errors, warnings
 
 
@@ -292,4 +260,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as exc:
+        sys.exit(f"ERROR: {exc}")

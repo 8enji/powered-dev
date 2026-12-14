@@ -84,8 +84,8 @@ def test_parse_tab_separated_args_splits_correctly():
 
 
 def test_review_paths_pr_layout(tmp_path):
-    paths = review_paths("pr", "123", tmp_root=tmp_path)
-    assert paths.review_dir == tmp_path / "codex-review-pr-123"
+    paths = review_paths("pr", "123", tmp_root=tmp_path, session="123")
+    assert paths.review_dir == tmp_path / "codex-review.123" / "pr-123"
     assert paths.state == paths.review_dir / "state.json"
     assert paths.prompt == paths.review_dir / "prompt.txt"
     assert paths.status == paths.review_dir / "status"
@@ -96,33 +96,28 @@ def test_review_paths_pr_layout(tmp_path):
 
 
 def test_review_paths_local_layout(tmp_path):
-    paths = review_paths("local", "20260524T120000Z-abc1234", tmp_root=tmp_path)
-    assert paths.review_dir == tmp_path / "codex-review-local-20260524T120000Z-abc1234"
+    paths = review_paths("local", "20260524T120000Z-abc1234", tmp_root=tmp_path, session="123")
+    assert paths.review_dir == tmp_path / "codex-review.123" / "local-20260524T120000Z-abc1234"
     assert paths.state == paths.review_dir / "state.json"
 
 
 def test_review_paths_creates_directory(tmp_path):
-    paths = review_paths("pr", "456", tmp_root=tmp_path, create=True)
+    paths = review_paths("pr", "456", tmp_root=tmp_path, create=True, session="123")
     assert paths.review_dir.is_dir()
 
 
 def test_review_paths_does_not_create_by_default(tmp_path):
-    paths = review_paths("pr", "789", tmp_root=tmp_path)
+    paths = review_paths("pr", "789", tmp_root=tmp_path, session="123")
     assert not paths.review_dir.exists()
-
-
-def test_latest_pointer_path(tmp_path):
-    paths = review_paths("pr", "123", tmp_root=tmp_path)
-    assert paths.latest_pointer == tmp_path / "codex-review.latest"
 
 
 def test_latest_pointer_path_is_namespaced_by_session(tmp_path):
     """Concurrent Claude sessions must not clobber each other's latest-pointer file."""
     paths_a = review_paths("pr", "123", tmp_root=tmp_path, session="11111")
-    paths_b = review_paths("pr", "456", tmp_root=tmp_path, session="22222")
+    paths_b = review_paths("pr", "123", tmp_root=tmp_path, session="22222")
     assert paths_a.latest_pointer == tmp_path / "codex-review.11111.latest"
     assert paths_b.latest_pointer == tmp_path / "codex-review.22222.latest"
-    assert paths_a.latest_pointer != paths_b.latest_pointer
+    assert paths_a.review_dir != paths_b.review_dir
 
 
 from codex_review import validate_findings_payload
@@ -397,15 +392,10 @@ def test_codex_config_reads_quoted_values(tmp_path):
     assert out == {"model": "gpt-5-codex", "reasoning": "high"}
 
 
-def test_codex_config_reads_unquoted_values(tmp_path):
+def test_codex_config_ignores_profile_settings(tmp_path):
     cfg = tmp_path / "config.toml"
-    cfg.write_text(
-        "model = gpt-5\n"
-        "model_reasoning_effort = medium\n",
-        encoding="utf-8",
-    )
-    out = read_codex_config(cfg)
-    assert out == {"model": "gpt-5", "reasoning": "medium"}
+    cfg.write_text('[profiles.dev]\nmodel = "custom"\n')
+    assert read_codex_config(cfg)["model"] == "default"
 
 
 def test_codex_config_missing_file_returns_defaults(tmp_path):
@@ -470,8 +460,8 @@ def test_render_prompt_local_mode(tmp_path):
             "Focus (from invoker, may be empty)": "auth code",
             "Touched files": "a.py\nb.py",
             "Diffs available on disk": (
-                "- Staged diff: /tmp/codex-review-local-rid-123/staged.diff\n"
-                "- Unstaged diff: /tmp/codex-review-local-rid-123/unstaged.diff"
+                "- Staged diff: /tmp/codex-review.123/local-rid-123/staged.diff\n"
+                "- Unstaged diff: /tmp/codex-review.123/local-rid-123/unstaged.diff"
             ),
         },
         prompt_source=source,
@@ -572,14 +562,7 @@ from codex_review import resolve_pr_metadata, PRMetadata
 class _FakeRunner:
     """Records calls and returns canned (stdout, stderr, exit_code) per cmd list."""
     def __init__(self, responses):
-        # responses: list of (pattern_list, (stdout, stderr, exit_code))
-        # or for backward compat: (pattern_list, (stdout, exit_code)) — promote to ("", stderr=...)
-        self.responses = []
-        for pattern, response in responses:
-            if len(response) == 2:
-                self.responses.append((pattern, (response[0], "", response[1])))
-            else:
-                self.responses.append((pattern, response))
+        self.responses = responses
         self.calls = []
 
     def __call__(self, cmd):
@@ -602,8 +585,8 @@ def test_resolve_pr_current_branch_success():
     }
     repo_json = {"owner": {"login": "anthropics"}, "name": "powered-dev"}
     runner = _FakeRunner([
-        (["gh", "pr", "view"], (json.dumps(pr_json), 0)),
-        (["gh", "repo", "view"], (json.dumps(repo_json), 0)),
+        (["gh", "pr", "view"], (json.dumps(pr_json), "", 0)),
+        (["gh", "repo", "view"], (json.dumps(repo_json), "", 0)),
     ])
     meta = resolve_pr_metadata(identifier=None, runner=runner)
     assert isinstance(meta, PRMetadata)
@@ -627,8 +610,8 @@ def test_resolve_pr_explicit_numeric():
     }
     repo_json = {"owner": {"login": "o"}, "name": "r"}
     runner = _FakeRunner([
-        (["gh", "repo", "view"], (json.dumps(repo_json), 0)),
-        (["gh", "pr", "view", "1234"], (json.dumps(pr_json), 0)),
+        (["gh", "repo", "view"], (json.dumps(repo_json), "", 0)),
+        (["gh", "pr", "view", "1234"], (json.dumps(pr_json), "", 0)),
     ])
     meta = resolve_pr_metadata(identifier="1234", runner=runner)
     assert meta.pr == "1234"
@@ -646,7 +629,7 @@ def test_resolve_pr_explicit_url_extracts_owner_repo_pr():
         "title": "t",
     }
     runner = _FakeRunner([
-        (["gh", "pr", "view", "99", "-R", "foo/bar"], (json.dumps(pr_json), 0)),
+        (["gh", "pr", "view", "99", "-R", "foo/bar"], (json.dumps(pr_json), "", 0)),
     ])
     meta = resolve_pr_metadata(
         identifier="https://github.com/foo/bar/pull/99",
@@ -668,7 +651,7 @@ def test_resolve_pr_owner_repo_hash_form():
         "title": "t",
     }
     runner = _FakeRunner([
-        (["gh", "pr", "view", "7", "-R", "o/r"], (json.dumps(pr_json), 0)),
+        (["gh", "pr", "view", "7", "-R", "o/r"], (json.dumps(pr_json), "", 0)),
     ])
     meta = resolve_pr_metadata(identifier="o/r#7", runner=runner)
     assert meta.owner == "o"
@@ -677,25 +660,19 @@ def test_resolve_pr_owner_repo_hash_form():
 
 
 def test_resolve_pr_no_pr_on_current_branch_raises():
-    runner = _FakeRunner([(["gh", "pr", "view"], ("", 1))])
+    runner = _FakeRunner([(["gh", "pr", "view"], ("", "", 1))])
     with pytest.raises(LookupError):
         resolve_pr_metadata(identifier=None, runner=runner)
 
 
-def test_resolve_pr_no_pr_branch_raises_specific_subclass():
-    """gh stderr signal "no pull requests found" surfaces as NoPRForBranchError, a subclass."""
+def test_resolve_pr_no_pr_branch_raises_specific_error():
+    """gh stderr signal "no pull requests found" surfaces as NoPRForBranchError."""
     from codex_review import NoPRForBranchError
     runner = _FakeRunner([
         (["gh", "pr", "view"], ("", "no pull requests found for branch \"feature\"\n", 1)),
     ])
     with pytest.raises(NoPRForBranchError):
         resolve_pr_metadata(identifier=None, runner=runner)
-    # And it's still catchable as LookupError for backward compat:
-    runner2 = _FakeRunner([
-        (["gh", "pr", "view"], ("", "no pull requests found for branch \"x\"\n", 1)),
-    ])
-    with pytest.raises(LookupError):
-        resolve_pr_metadata(identifier=None, runner=runner2)
 
 
 def test_resolve_pr_auth_failure_is_generic_lookup_error():
@@ -733,7 +710,7 @@ def test_setup_pr_worktree_creates_dir(tmp_path):
 
 
 def test_setup_pr_worktree_recovers_from_externally_deleted_dir(tmp_path):
-    """Bug found via manual verification: if _clear_prior_dir wipes the worktree
+    """Bug found via manual verification: if review setup wipes the worktree
     directory externally, git's worktree registration is left dangling. The next
     setup_pr_worktree call must recover (via worktree prune) rather than erroring
     on `git worktree add`.
@@ -761,7 +738,7 @@ def test_setup_pr_worktree_recovers_from_externally_deleted_dir(tmp_path):
     subprocess.run(["git", "-C", str(repo), "checkout", "-q", "main"], check=True)
 
     # Build an unresolved path by inserting a symlink hop in the middle. Callers
-    # pass paths like `/tmp/manual-verify/codex-review-pr-13/worktree` (where
+    # pass paths like `/tmp/manual-verify/codex-review.123/pr-13/worktree` (where
     # `/tmp` is symlinked on macOS); we mimic that with our own symlink so the
     # original bug reproduces deterministically on any host.
     real_root = tmp_path / "real-root"
@@ -773,7 +750,7 @@ def test_setup_pr_worktree_recovers_from_externally_deleted_dir(tmp_path):
     setup_pr_worktree(repo, wt, pr_sha)
     assert (wt / "pr.py").exists()
 
-    # Simulate `_clear_prior_dir`: externally wipe the worktree directory.
+    # Simulate review setup: externally wipe the worktree directory.
     subprocess.run(["rm", "-rf", str(wt)], check=True)
     assert not wt.exists()
     # git's registration survives (and points at the resolved real-root path).
@@ -809,6 +786,14 @@ import sys
 from codex_review import main as codex_main
 
 
+@pytest.mark.parametrize("stage", ["prepare", "finish"])
+@pytest.mark.parametrize("args", [[], ["--session", ""]])
+def test_review_requires_session(stage, args):
+    with pytest.raises(SystemExit) as exc:
+        codex_main([stage, *args])
+    assert exc.value.code == 2
+
+
 def test_prepare_local_mode_writes_state_and_prompt(tmp_path, monkeypatch, capsys):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -825,7 +810,7 @@ def test_prepare_local_mode_writes_state_and_prompt(tmp_path, monkeypatch, capsy
     monkeypatch.setenv("CODEX_REVIEW_PROMPT_SOURCE", str(prompt_source))
     monkeypatch.setenv("CODEX_REVIEW_SCHEMA_PATH", str(schema))
 
-    rc = codex_main(["prepare", ""])
+    rc = codex_main(["prepare", "--session", "123", ""])
     assert rc == 0
     out = capsys.readouterr().out.strip()
     review_dir = Path(out)
@@ -834,7 +819,7 @@ def test_prepare_local_mode_writes_state_and_prompt(tmp_path, monkeypatch, capsy
     assert (review_dir / "prompt.txt").exists()
     state = json.loads((review_dir / "state.json").read_text())
     assert state["mode"] == "local"
-    latest = (tmp_path / "tmp" / "codex-review.latest").read_text().strip()
+    latest = (tmp_path / "tmp" / "codex-review.123.latest").read_text().strip()
     assert latest == str(review_dir)
 
 
@@ -852,7 +837,7 @@ def test_prepare_local_exits_nonzero_on_no_changes(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("CODEX_REVIEW_PROMPT_SOURCE", str(prompt_source))
     monkeypatch.setenv("CODEX_REVIEW_SCHEMA_PATH", str(schema))
 
-    rc = codex_main(["prepare", ""])
+    rc = codex_main(["prepare", "--session", "123", ""])
     assert rc != 0
     err = capsys.readouterr().err
     assert "No local changes" in err
@@ -884,14 +869,14 @@ def test_prepare_clears_stale_review_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_REVIEW_PROMPT_SOURCE", str(prompt_source))
     monkeypatch.setenv("CODEX_REVIEW_SCHEMA_PATH", str(schema))
 
-    rc = codex_main(["prepare", ""])
+    rc = codex_main(["prepare", "--session", "123", ""])
     assert rc == 0
-    review_dir = Path((tmp_path / "tmp" / "codex-review.latest").read_text().strip())
+    review_dir = Path((tmp_path / "tmp" / "codex-review.123.latest").read_text().strip())
     stale = review_dir / "stale-file"
     stale.write_text("old data", encoding="utf-8")
     assert stale.exists()
 
-    rc2 = codex_main(["prepare", ""])
+    rc2 = codex_main(["prepare", "--session", "123", ""])
     assert rc2 == 0
     assert not stale.exists()  # prior run's leftover got wiped
 
@@ -923,9 +908,9 @@ def test_prepare_falls_back_to_local_on_no_pr_for_branch(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_REVIEW_PROMPT_SOURCE", str(prompt_source))
     monkeypatch.setenv("CODEX_REVIEW_SCHEMA_PATH", str(schema))
 
-    rc = codex_main(["prepare", ""])
+    rc = codex_main(["prepare", "--session", "123", ""])
     assert rc == 0
-    review_dir = Path((tmp_path / "tmp" / "codex-review.latest").read_text().strip())
+    review_dir = Path((tmp_path / "tmp" / "codex-review.123.latest").read_text().strip())
     state = json.loads((review_dir / "state.json").read_text())
     assert state["mode"] == "local"
 
@@ -955,26 +940,27 @@ def test_prepare_returns_error_on_gh_auth_failure(tmp_path, monkeypatch, capsys)
     monkeypatch.setenv("CODEX_REVIEW_PROMPT_SOURCE", str(prompt_source))
     monkeypatch.setenv("CODEX_REVIEW_SCHEMA_PATH", str(schema))
 
-    rc = codex_main(["prepare", ""])
+    rc = codex_main(["prepare", "--session", "123", ""])
     assert rc == 2
     err = capsys.readouterr().err
     assert "authentication required" in err.lower() or "gh pr view" in err.lower()
 
 
+def _install_indexer(repo):
+    (repo / "scripts").mkdir()
+    for name in ("docs_index.py", "frontmatter.py"):
+        (repo / "scripts" / name).write_bytes(Path(__file__).with_name(name).read_bytes())
+
+
 def test_finish_local_writes_report(tmp_path, monkeypatch, capsys):
     """Simulate a successful local codex run and verify the report is written."""
-    review_dir = tmp_path / "tmp" / "codex-review-local-test"
+    review_dir = tmp_path / "tmp" / "codex-review.123" / "local-test"
     review_dir.mkdir(parents=True)
     review_id = "test-review-id"
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_repo(repo)
-    (repo / "scripts").mkdir()
-    # Stub docs_index.py so the post-write hook doesn't fail.
-    (repo / "scripts" / "docs_index.py").write_text(
-        "import sys\nif __name__ == '__main__': sys.exit(0)\n",
-        encoding="utf-8",
-    )
+    _install_indexer(repo)
 
     (review_dir / "state.json").write_text(json.dumps({
         "mode": "local",
@@ -993,11 +979,11 @@ def test_finish_local_writes_report(tmp_path, monkeypatch, capsys):
         ],
     }))
     (review_dir / "status").write_text("__CODEX_EXIT__=0\n", encoding="utf-8")
-    (tmp_path / "tmp" / "codex-review.latest").write_text(str(review_dir), encoding="utf-8")
+    (tmp_path / "tmp" / "codex-review.123.latest").write_text(str(review_dir), encoding="utf-8")
 
     monkeypatch.chdir(repo)
     monkeypatch.setenv("CODEX_REVIEW_TMP_ROOT", str(tmp_path / "tmp"))
-    rc = codex_main(["finish"])
+    rc = codex_main(["finish", "--session", "123"])
     assert rc == 0
     report = repo / "docs" / "superpowers" / "reports" / f"codex-review-{review_id}.md"
     assert report.exists()
@@ -1010,16 +996,13 @@ def test_finish_local_writes_report(tmp_path, monkeypatch, capsys):
 
 def test_finish_local_no_findings_prints_no_findings(tmp_path, monkeypatch, capsys):
     """A successful run with an empty findings array prints `No findings.`."""
-    review_dir = tmp_path / "tmp" / "codex-review-local-empty"
+    review_dir = tmp_path / "tmp" / "codex-review.123" / "local-empty"
     review_dir.mkdir(parents=True)
     review_id = "empty-id"
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_repo(repo)
-    (repo / "scripts").mkdir()
-    (repo / "scripts" / "docs_index.py").write_text(
-        "import sys\nsys.exit(0)\n", encoding="utf-8"
-    )
+    _install_indexer(repo)
     (review_dir / "state.json").write_text(json.dumps({
         "mode": "local", "review_id": review_id, "review_root": str(repo),
         "base_ref": "main",
@@ -1031,18 +1014,18 @@ def test_finish_local_no_findings_prints_no_findings(tmp_path, monkeypatch, caps
         "summary": "Clean.", "findings": [],
     }))
     (review_dir / "status").write_text("__CODEX_EXIT__=0\n", encoding="utf-8")
-    (tmp_path / "tmp" / "codex-review.latest").write_text(str(review_dir), encoding="utf-8")
+    (tmp_path / "tmp" / "codex-review.123.latest").write_text(str(review_dir), encoding="utf-8")
 
     monkeypatch.chdir(repo)
     monkeypatch.setenv("CODEX_REVIEW_TMP_ROOT", str(tmp_path / "tmp"))
-    rc = codex_main(["finish"])
+    rc = codex_main(["finish", "--session", "123"])
     assert rc == 0
     out = capsys.readouterr().out
     assert "No findings." in out
 
 
 def test_finish_local_codex_nonzero_exits_with_error(tmp_path, monkeypatch, capsys):
-    review_dir = tmp_path / "tmp" / "codex-review-local-fail"
+    review_dir = tmp_path / "tmp" / "codex-review.123" / "local-fail"
     review_dir.mkdir(parents=True)
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1053,25 +1036,24 @@ def test_finish_local_codex_nonzero_exits_with_error(tmp_path, monkeypatch, caps
     }))
     (review_dir / "status").write_text("__CODEX_EXIT__=1\n", encoding="utf-8")
     (review_dir / "codex.jsonl").write_text("some error output\n", encoding="utf-8")
-    (tmp_path / "tmp" / "codex-review.latest").write_text(str(review_dir), encoding="utf-8")
+    (tmp_path / "tmp" / "codex-review.123.latest").write_text(str(review_dir), encoding="utf-8")
 
     monkeypatch.chdir(repo)
     monkeypatch.setenv("CODEX_REVIEW_TMP_ROOT", str(tmp_path / "tmp"))
-    rc = codex_main(["finish"])
+    rc = codex_main(["finish", "--session", "123"])
     assert rc != 0
     err = capsys.readouterr().err
     assert "exit code 1" in err.lower() or "exit code: 1" in err.lower()
 
 
 def test_finish_local_degraded_json_writes_raw(tmp_path, monkeypatch):
-    review_dir = tmp_path / "tmp" / "codex-review-local-bad"
+    review_dir = tmp_path / "tmp" / "codex-review.123" / "local-bad"
     review_dir.mkdir(parents=True)
     review_id = "bad-id"
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_repo(repo)
-    (repo / "scripts").mkdir()
-    (repo / "scripts" / "docs_index.py").write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+    _install_indexer(repo)
     (review_dir / "state.json").write_text(json.dumps({
         "mode": "local", "review_id": review_id, "review_root": str(repo),
         "base_ref": "", "report_path": f"docs/superpowers/reports/codex-review-{review_id}.md",
@@ -1080,11 +1062,11 @@ def test_finish_local_degraded_json_writes_raw(tmp_path, monkeypatch):
     (review_dir / "touched-files").write_text("a.py\n", encoding="utf-8")
     (review_dir / "last-message.json").write_text("not json at all", encoding="utf-8")
     (review_dir / "status").write_text("__CODEX_EXIT__=0\n", encoding="utf-8")
-    (tmp_path / "tmp" / "codex-review.latest").write_text(str(review_dir), encoding="utf-8")
+    (tmp_path / "tmp" / "codex-review.123.latest").write_text(str(review_dir), encoding="utf-8")
 
     monkeypatch.chdir(repo)
     monkeypatch.setenv("CODEX_REVIEW_TMP_ROOT", str(tmp_path / "tmp"))
-    rc = codex_main(["finish"])
+    rc = codex_main(["finish", "--session", "123"])
     assert rc == 0
     report = repo / "docs" / "superpowers" / "reports" / f"codex-review-{review_id}.md"
     body = report.read_text()
@@ -1093,7 +1075,7 @@ def test_finish_local_degraded_json_writes_raw(tmp_path, monkeypatch):
 
 
 def test_finish_pr_submits_review(tmp_path, monkeypatch, capsys):
-    review_dir = tmp_path / "tmp" / "codex-review-pr-42"
+    review_dir = tmp_path / "tmp" / "codex-review.123" / "pr-42"
     review_dir.mkdir(parents=True)
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1114,7 +1096,7 @@ def test_finish_pr_submits_review(tmp_path, monkeypatch, capsys):
         ],
     }))
     (review_dir / "status").write_text("__CODEX_EXIT__=0\n", encoding="utf-8")
-    (tmp_path / "tmp" / "codex-review.latest").write_text(str(review_dir), encoding="utf-8")
+    (tmp_path / "tmp" / "codex-review.123.latest").write_text(str(review_dir), encoding="utf-8")
 
     captured = {}
     def fake_runner(cmd):
@@ -1127,7 +1109,7 @@ def test_finish_pr_submits_review(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("codex_review._default_runner", fake_runner)
     monkeypatch.chdir(repo)
     monkeypatch.setenv("CODEX_REVIEW_TMP_ROOT", str(tmp_path / "tmp"))
-    rc = codex_main(["finish"])
+    rc = codex_main(["finish", "--session", "123"])
     assert rc == 0
     assert captured["payload"]["event"] == "COMMENT"
     assert "Looks fine." in captured["payload"]["body"]
@@ -1139,7 +1121,7 @@ def test_finish_pr_submits_review(tmp_path, monkeypatch, capsys):
 
 
 def test_finish_pr_critical_triggers_request_changes(tmp_path, monkeypatch):
-    review_dir = tmp_path / "tmp" / "codex-review-pr-43"
+    review_dir = tmp_path / "tmp" / "codex-review.123" / "pr-43"
     review_dir.mkdir(parents=True)
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1160,7 +1142,7 @@ def test_finish_pr_critical_triggers_request_changes(tmp_path, monkeypatch):
         ],
     }))
     (review_dir / "status").write_text("__CODEX_EXIT__=0\n", encoding="utf-8")
-    (tmp_path / "tmp" / "codex-review.latest").write_text(str(review_dir), encoding="utf-8")
+    (tmp_path / "tmp" / "codex-review.123.latest").write_text(str(review_dir), encoding="utf-8")
 
     captured = {}
     def fake_runner(cmd):
@@ -1172,13 +1154,13 @@ def test_finish_pr_critical_triggers_request_changes(tmp_path, monkeypatch):
     monkeypatch.setattr("codex_review._default_runner", fake_runner)
     monkeypatch.chdir(repo)
     monkeypatch.setenv("CODEX_REVIEW_TMP_ROOT", str(tmp_path / "tmp"))
-    rc = codex_main(["finish"])
+    rc = codex_main(["finish", "--session", "123"])
     assert rc == 0
     assert captured["payload"]["event"] == "REQUEST_CHANGES"
 
 
 def test_finish_pr_422_retries_body_only(tmp_path, monkeypatch):
-    review_dir = tmp_path / "tmp" / "codex-review-pr-44"
+    review_dir = tmp_path / "tmp" / "codex-review.123" / "pr-44"
     review_dir.mkdir(parents=True)
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1198,7 +1180,7 @@ def test_finish_pr_422_retries_body_only(tmp_path, monkeypatch):
         ],
     }))
     (review_dir / "status").write_text("__CODEX_EXIT__=0\n", encoding="utf-8")
-    (tmp_path / "tmp" / "codex-review.latest").write_text(str(review_dir), encoding="utf-8")
+    (tmp_path / "tmp" / "codex-review.123.latest").write_text(str(review_dir), encoding="utf-8")
 
     calls = []
     def fake_runner(cmd):
@@ -1214,7 +1196,7 @@ def test_finish_pr_422_retries_body_only(tmp_path, monkeypatch):
     monkeypatch.setattr("codex_review._default_runner", fake_runner)
     monkeypatch.chdir(repo)
     monkeypatch.setenv("CODEX_REVIEW_TMP_ROOT", str(tmp_path / "tmp"))
-    rc = codex_main(["finish"])
+    rc = codex_main(["finish", "--session", "123"])
     assert rc == 0
     assert len(calls) == 2
     # Second call must be body-only with event=COMMENT.
@@ -1227,8 +1209,7 @@ def test_end_to_end_local_review(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_repo(repo)
-    (repo / "scripts").mkdir()
-    (repo / "scripts" / "docs_index.py").write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+    _install_indexer(repo)
     (repo / "feature.py").write_text("def f():\n    return 1\n", encoding="utf-8")
     prompt_source = tmp_path / "review-prompt.md"
     prompt_source.write_text("body\n", encoding="utf-8")
@@ -1241,9 +1222,9 @@ def test_end_to_end_local_review(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_REVIEW_SCHEMA_PATH", str(schema))
 
     # 1. prepare
-    rc = codex_main(["prepare", ""])
+    rc = codex_main(["prepare", "--session", "123", ""])
     assert rc == 0
-    review_dir = Path((tmp_path / "tmp" / "codex-review.latest").read_text().strip())
+    review_dir = Path((tmp_path / "tmp" / "codex-review.123.latest").read_text().strip())
     assert (review_dir / "state.json").exists()
     assert (review_dir / "prompt.txt").exists()
 
@@ -1258,7 +1239,7 @@ def test_end_to_end_local_review(tmp_path, monkeypatch):
     (review_dir / "status").write_text("__CODEX_EXIT__=0\n", encoding="utf-8")
 
     # 3. finish
-    rc2 = codex_main(["finish"])
+    rc2 = codex_main(["finish", "--session", "123"])
     assert rc2 == 0
     state = json.loads((review_dir / "state.json").read_text())
     report = repo / state["report_path"]

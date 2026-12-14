@@ -52,7 +52,7 @@ scripts/codex_review.py
 
 ## Frontmatter schema
 
-Documents in `docs/superpowers/` must have YAML frontmatter. Required fields:
+Every Markdown file in `specs/`, `plans/`, `reports/` and `handoffs/` under `docs/superpowers/` needs YAML frontmatter between two `---` lines. Run `python3 scripts/docs_index.py lint` to check the following fields.
 
 | Field | Values | Notes |
 |-------|--------|-------|
@@ -74,6 +74,8 @@ Full-tier plans also have:
 related:
   spec: filename.md
 ```
+
+After a PR opens, `board.py set-pr` records one PR number on the plan (`related.pr: 42`) and a list on its spec (`related.prs: [42, 51]`). Use inline lists.
 
 ## Superpowers plugin
 
