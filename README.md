@@ -85,6 +85,7 @@ Without [superpowers](https://github.com/obra/superpowers), powered-dev creates 
 
 ## More
 
+- [Letting agents write code](https://www.bencharest.com/post/letting-agents-write-code/) — how [Ben Charest](https://www.bencharest.com/) uses powered-dev to track work across agent sessions
 - [How it works](docs/how-it-works.md) — lifecycle, file layout, recovery
 - [Customization](docs/customization.md) — gate command, tiers, hooks, frontmatter schema
 
